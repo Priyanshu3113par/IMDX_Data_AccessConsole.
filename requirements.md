@@ -43,3 +43,21 @@ Status reflects repository inspection, not a fresh full runtime test. "Implement
 - Conflict tests: `tests/two_owner_conflict.mjs`, `tests/two_owner_conflict.playwright.spec.ts`
 - Lighthouse artifact: `lighthouse-mobile.json`
 - Deployment notes: `DEPLOYMENT.md`
+
+
+## Code-review clarifications
+
+The following qualifications supersede any broader status label above:
+
+| Area | More precise finding |
+|---|---|
+| Identity and authorization | The server checks roles/resource ownership, but `X-User` is client-supplied and can be changed. This is demo authorization, not secure authentication. |
+| Owner race | `threading.Lock` protects one Python process only. It is not a database-atomic, multi-worker/multi-replica guarantee. |
+| Expiry | Expiry is checked by selected API operations/health calls, not an independent scheduler. Expiry audit currently writes granted duration into both requested and granted duration columns. |
+| SSE | Current backend broadcasts every event to all connected subscribers; it does not filter events by the connected user. |
+| Impact query | BFS issues one SQL edge query per visited node, which does not satisfy the explicit no-N+1 requirement. Active approved requests are fetched for downstream nodes only; the root dataset itself is excluded. |
+| Bulk UI | The frontend fires individual decision requests and closes the bulk dialog without displaying an aggregate result for every selected item. |
+| Auditor export | The frontend exports its local in-memory event list; the API has a separate `/audit/export` endpoint that the UI export action does not call. |
+| 1,000-node performance | No 1,000-node benchmark or measured render/layout timings are present. |
+| Mobile Lighthouse | Committed report is a local preview report (performance 78/100), not a deployed URL score. |
+| Playwright | The spec uses Playwright's API request fixture, not browser navigation or UI interaction. `test-results/.last-run.json` currently records a passed run. |
