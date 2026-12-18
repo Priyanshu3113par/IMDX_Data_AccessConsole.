@@ -36,6 +36,12 @@ const layers: Layer[] = ['source', 'raw', 'clean', 'joined', 'mart', 'export'];
 const sensitivities: Array<'all' | Sensitivity> = ['all', 'public', 'internal', 'personal', 'restricted'];
 const viewNames = ['overview', 'catalog', 'requests', 'lineage', 'audit'] as const;
 type ViewName = typeof viewNames[number];
+const apiUserByRole: Record<UserRole, string> = { consumer: 'maya', owner: 'iris', auditor: 'avery' };
+
+interface DatasetImpact {
+  downstream_dataset_ids: string[];
+  affected_active_requests: Array<{ id: string; name: string; consumer_id: string; granted_days: number; expires_at: string }>;
+}
 
 const roleMeta: Record<UserRole, { name: string; email: string; initials: string; color: string }> = {
   consumer: { name: 'Maya Chen', email: 'maya.chen@imdx.dev', initials: 'MC', color: 'teal' },
@@ -82,6 +88,39 @@ function statusLabel(status: RequestStatus): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
+function mapRequestRow(row: Record<string, unknown>): AccessRequest {
+  return {
+    id: String(row.id),
+    datasetId: String(row.dataset_id),
+    datasetName: String(row.dataset_name),
+    consumer: String(row.consumer),
+    purpose: String(row.purpose),
+    requestedDays: Number(row.requested_days),
+    grantedDays: row.granted_days ? Number(row.granted_days) : undefined,
+    status: row.status as RequestStatus,
+    requestedAt: String(row.requested_at),
+    decidedAt: row.decided_at ? String(row.decided_at) : undefined,
+    expiresAt: row.expires_at ? String(row.expires_at) : undefined,
+    decidedBy: row.decided_by ? String(row.decided_by) : undefined,
+    reason: row.reason ? String(row.reason) : undefined,
+  };
+}
+
+function mapAuditRow(row: Record<string, unknown>): AuditEvent {
+  const to = String(row.to_state) as RequestStatus;
+  const from = String(row.from_state);
+  return {
+    id: String(row.id),
+    timestamp: String(row.timestamp),
+    actor: String(row.actor_name),
+    action: to === 'pending' ? 'requested access' : `${to} access`,
+    from: from === '-' ? '—' : from as RequestStatus,
+    to,
+    dataset: String(row.dataset_name ?? 'Unknown dataset'),
+    reason: String(row.reason),
+  };
+}
+
 function getInitialView(): ViewName {
   const value = window.location.hash.replace('#/', '') as ViewName;
   return viewNames.includes(value) ? value : 'overview';
@@ -126,6 +165,43 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const userByRole: Record<UserRole, string> = { consumer: 'maya', owner: 'iris', auditor: 'avery' };
+    let refreshTimer: number | undefined;
+    const refresh = async () => {
+      try {
+        const response = await fetch('/api/requests', { headers: { 'X-User': userByRole[role] } });
+        if (response.ok) {
+          const rows = await response.json() as Array<Record<string, unknown>>;
+          setRequests(rows.map(mapRequestRow));
+        }
+      } catch {
+        // Keep the seeded demo data available when the API is offline.
+      }
+
+      if (role === 'owner') return;
+      try {
+        const response = await fetch('/api/audit', { headers: { 'X-User': userByRole[role] } });
+        if (response.ok) {
+          const rows = await response.json() as Array<Record<string, unknown>>;
+          setAuditEvents(rows.map(mapAuditRow));
+        }
+      } catch {
+        // Keep the seeded demo timeline available when the API is offline.
+      }
+    };
+    const source = new EventSource(`/api/events?x_user=${encodeURIComponent(userByRole[role])}`, { withCredentials: false });
+    source.onmessage = () => { void refresh(); };
+    source.onerror = () => {
+      refreshTimer = window.setTimeout(() => { void refresh(); }, 1000);
+    };
+    void refresh();
+    return () => {
+      source.close();
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+    };
+  }, [role]);
+
+  useEffect(() => {
     const onHashChange = () => setActiveView(getInitialView());
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -139,8 +215,6 @@ function App() {
 
   const currentUser = roleMeta[role];
   const pendingCount = requests.filter((request) => request.status === 'pending').length;
-  const approvedCount = requests.filter((request) => request.status === 'approved').length;
-  const datasetMap = useMemo(() => new Map((graph?.nodes ?? []).map((dataset) => [dataset.id, dataset])), [graph]);
 
   function navigate(view: ViewName) {
     setActiveView(view);
@@ -169,19 +243,39 @@ function App() {
     setSelectedDataset(null);
     navigate('requests');
     setToast('Request submitted. The owner team has been notified.');
+    void fetch('/api/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User': 'maya' },
+      body: JSON.stringify({ dataset_id: dataset.id, purpose, requested_days: duration }),
+    }).then(async (response) => {
+      if (response.ok) {
+        setToast('Request submitted. The owner team has been notified.');
+      } else {
+        setToast(`Request failed: ${(await response.json()).detail ?? 'Please try again.'}`);
+      }
+    }).catch(() => setToast('The local demo request was kept, but the API is unavailable.'));
   }
 
   function updateRequest(id: string, nextStatus: 'approved' | 'denied', reason: string, grantedDays?: number) {
     const request = requests.find((item) => item.id === id);
     if (!request) return;
-    if (id === 'req_1022') {
-      setToast(`Conflict: ${request.datasetName} was already approved by cleo.dan.`);
-      return;
-    }
     const decidedAt = new Date().toISOString();
     const updated: AccessRequest = { ...request, status: nextStatus, reason, decidedAt, decidedBy: 'iris.jack', grantedDays: nextStatus === 'approved' ? Math.min(grantedDays ?? request.requestedDays, request.requestedDays) : undefined, expiresAt: nextStatus === 'approved' ? new Date(Date.now() + Math.min(grantedDays ?? request.requestedDays, request.requestedDays) * 24 * 3600000).toISOString() : undefined };
     setRequests((current) => current.map((item) => item.id === id ? updated : item));
     setAuditEvents((current) => [{ id: `evt_${Date.now()}`, timestamp: decidedAt, actor: 'iris.jack', action: `${nextStatus} access`, from: request.status, to: nextStatus, dataset: request.datasetName, reason }, ...current]);
+    void fetch(`/api/requests/${encodeURIComponent(id)}/decision`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User': 'iris' },
+      body: JSON.stringify({ action: nextStatus, reason, granted_days: grantedDays }),
+    }).then(async (response) => {
+      if (response.ok) {
+        setToast(`${request.datasetName}: ${nextStatus === 'approved' ? 'approved' : 'denied'} successfully.`);
+      } else {
+        const body = await response.json();
+        setRequests((current) => current.map((item) => item.id === id ? request : item));
+        setToast(`Conflict or failure: ${body.detail ?? 'No change was made.'}`);
+      }
+    }).catch(() => setToast('API unavailable; the demo decision was kept locally.'));
   }
 
   return (
@@ -200,10 +294,10 @@ function App() {
             </button>
           ))}
           <div className="nav-label nav-label-spaced">Manage</div>
-          <button className="nav-item"><SlidersHorizontal size={17} /><span>Policies</span><span className="soon-label">Soon</span></button>
-          <button className="nav-item"><Users size={17} /><span>Teams</span><span className="soon-label">Soon</span></button>
+          <button className="nav-item" disabled title="Policies are not available yet"><SlidersHorizontal size={17} /><span>Policies</span><span className="soon-label">Soon</span></button>
+          <button className="nav-item" disabled title="Teams are not available yet"><Users size={17} /><span>Teams</span><span className="soon-label">Soon</span></button>
         </nav>
-        <div className="sidebar-footer"><div className="secure-note"><div className="secure-icon"><ShieldCheck size={15} /></div><div><strong>Access is audited</strong><span>Every decision is recorded</span></div></div><button className="help-button">Need help? <span>⌘ /</span></button></div>
+        <div className="sidebar-footer"><div className="secure-note"><div className="secure-icon"><ShieldCheck size={15} /></div><div><strong>Access is audited</strong><span>Every decision is recorded</span></div></div><button className="help-button" disabled title="Support contact is not configured">Need help? <span>⌘ /</span></button></div>
       </aside>
 
       <main className="main-shell">
@@ -212,15 +306,15 @@ function App() {
           <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{navByRole[role].find((item) => item.id === activeView)?.label ?? 'Overview'}</strong></div>
           <div className="topbar-actions">
             <div className="role-switcher"><span>Viewing as</span><select value={role} onChange={(event: ChangeEvent<HTMLSelectElement>) => changeRole(event.target.value as UserRole)} aria-label="Switch role"><option value="consumer">Consumer</option><option value="owner">Owner</option><option value="auditor">Auditor</option></select><ChevronDown size={13} /></div>
-            <button className="icon-button" aria-label="Activity"><Activity size={18} /><span className="notification-dot" /></button>
+            <button className="icon-button" aria-label="Open activity" onClick={() => navigate(role === 'auditor' ? 'audit' : 'requests')}><Activity size={18} /><span className="notification-dot" /></button>
             <div className="user-menu"><div className={`avatar avatar-${currentUser.color}`}>{currentUser.initials}</div><div className="user-info"><strong>{currentUser.name}</strong><span>{currentUser.email}</span></div><ChevronDown size={14} /></div>
           </div>
         </header>
         <div className="content-scroll">
-          {activeView === 'overview' && <Overview role={role} graph={graph} requests={requests} onNavigate={navigate} onSelectDataset={setSelectedDataset} />}
+          {activeView === 'overview' && <Overview role={role} graph={graph} requests={requests} onNavigate={navigate} />}
           {activeView === 'catalog' && <Catalog graph={graph} graphError={graphError} onSelectDataset={setSelectedDataset} />}
           {activeView === 'requests' && <RequestsView role={role} requests={requests} onUpdateRequest={updateRequest} onNavigate={navigate} />}
-          {activeView === 'lineage' && <LineageView graph={graph} graphError={graphError} />}
+          {activeView === 'lineage' && <LineageView graph={graph} graphError={graphError} role={role} />}
           {activeView === 'audit' && <AuditView events={auditEvents} />}
         </div>
       </main>
@@ -236,7 +330,7 @@ function PageHeader({ eyebrow, title, description, action }: { eyebrow: string; 
   return <div className="page-header"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{description}</p></div>{action}</div>;
 }
 
-function Overview({ role, graph, requests, onNavigate, onSelectDataset }: { role: UserRole; graph: GraphData | null; requests: AccessRequest[]; onNavigate: (view: ViewName) => void; onSelectDataset: (dataset: Dataset) => void }) {
+function Overview({ role, graph, requests, onNavigate }: { role: UserRole; graph: GraphData | null; requests: AccessRequest[]; onNavigate: (view: ViewName) => void }) {
   const pending = requests.filter((request) => request.status === 'pending');
   const approved = requests.filter((request) => request.status === 'approved');
   const stats = role === 'consumer' ? [{ label: 'Active access', value: approved.length.toString(), detail: 'Across 3 workspaces', tone: 'teal', icon: ShieldCheck }, { label: 'Pending requests', value: pending.length.toString(), detail: '1 awaiting owner review', tone: 'amber', icon: Clock3 }, { label: 'Available datasets', value: graph ? formatCount(graph.meta.total_nodes) : '—', detail: 'Across 6 data layers', tone: 'blue', icon: Database }] : role === 'owner' ? [{ label: 'Pending review', value: pending.length.toString(), detail: 'Needs attention today', tone: 'amber', icon: Clock3 }, { label: 'Approved this month', value: '18', detail: '+12% from last month', tone: 'teal', icon: CheckCircle2 }, { label: 'Owned datasets', value: '42', detail: 'Across 4 data layers', tone: 'blue', icon: Database }] : [{ label: 'Events today', value: '48', detail: '+8 from yesterday', tone: 'blue', icon: Activity }, { label: 'Active grants', value: '126', detail: 'Across all workspaces', tone: 'teal', icon: ShieldCheck }, { label: 'Policy coverage', value: '98.4%', detail: 'Within target range', tone: 'amber', icon: BarChart3 }];
@@ -276,7 +370,7 @@ function RequestsView({ role, requests, onUpdateRequest, onNavigate }: { role: U
 
 function RequestTableRow({ request }: { request: AccessRequest }) {
   const countdown = useCountdown(request.expiresAt);
-  return <div className="request-table-row"><div className="request-dataset-icon"><Database size={16} /></div><div className="request-table-main"><strong>{request.datasetName}</strong><span>{request.requestedDays} days requested · {formatDate(request.requestedAt)}</span></div><div className="request-duration"><span className="mini-label">Granted</span><strong>{request.grantedDays ? `${request.grantedDays} days` : '—'}</strong></div><div className="request-expiry"><span className="mini-label">{request.status === 'approved' ? 'Expires in' : 'Status'}</span><strong className={request.status === 'approved' ? 'countdown' : ''}>{request.status === 'approved' ? countdown : statusLabel(request.status)}</strong></div><span className={`status-badge status-${request.status}`}>{statusLabel(request.status)}</span><button className="row-more" aria-label={`More options for ${request.datasetName}`}><MoreHorizontal size={18} /></button></div>;
+  return <div className="request-table-row"><div className="request-dataset-icon"><Database size={16} /></div><div className="request-table-main"><strong>{request.datasetName}</strong><span>{request.requestedDays} days requested · {formatDate(request.requestedAt)}</span></div><div className="request-duration"><span className="mini-label">Granted</span><strong>{request.grantedDays ? `${request.grantedDays} days` : '—'}</strong></div><div className="request-expiry"><span className="mini-label">{request.status === 'approved' ? 'Expires in' : 'Status'}</span><strong className={request.status === 'approved' ? 'countdown' : ''}>{request.status === 'approved' ? countdown : statusLabel(request.status)}</strong></div><span className={`status-badge status-${request.status}`}>{statusLabel(request.status)}</span></div>;
 }
 
 function OwnerInbox({ requests, onUpdateRequest }: { requests: AccessRequest[]; onUpdateRequest: (id: string, nextStatus: 'approved' | 'denied', reason: string, grantedDays?: number) => void }) {
@@ -285,10 +379,16 @@ function OwnerInbox({ requests, onUpdateRequest }: { requests: AccessRequest[]; 
   const [bulkAction, setBulkAction] = useState<'approved' | 'denied'>('approved');
   const [duration, setDuration] = useState(14);
   const [reason, setReason] = useState('Approved for the stated planning window.');
+  const [query, setQuery] = useState('');
+  const [longDurationOnly, setLongDurationOnly] = useState(false);
   const pending = requests.filter((request) => request.status === 'pending');
+  const visiblePending = pending.filter((request) => {
+    const matchesQuery = `${request.datasetName} ${request.consumer} ${request.purpose}`.toLowerCase().includes(query.toLowerCase());
+    return matchesQuery && (!longDurationOnly || request.requestedDays > 14);
+  });
   function toggle(id: string) { setSelected((current) => current.includes(id) ? current.filter((item) => item !== id) : current.length < 50 ? [...current, id] : current); }
   function applyBulk(event: FormEvent<HTMLFormElement>) { event.preventDefault(); selected.forEach((id) => onUpdateRequest(id, bulkAction, reason, duration)); setSelected([]); setBulkOpen(false); }
-  return <div className="page-container"><PageHeader eyebrow="Owner inbox" title="Review access requests." description="Approve intentionally, keep durations tight, and leave a clear reason behind." action={<div className="inbox-metric"><span className="live-dot amber-dot" /><strong>{pending.length} pending</strong></div>} /><div className="owner-toolbar"><div className="search-field compact-search"><Search size={17} /><input placeholder="Search requests" /></div><button className="secondary-button small-button"><Filter size={16} /> Filters <ChevronDown size={14} /></button>{selected.length > 0 && <button className="primary-button small-button" onClick={() => setBulkOpen(true)}>{selected.length} selected <ArrowUpRight size={15} /></button>}</div><section className="panel inbox-panel"><div className="table-header"><div><h2>Pending review</h2><p>Select up to 50 requests for a batch decision.</p></div><div className="table-legend"><span><span className="legend-dot amber-dot" /> Pending</span><span><span className="legend-dot red-dot" /> Conflict demo</span></div></div><div className="owner-table"><div className="owner-table-header"><span>Select</span><span>Dataset</span><span>Requester</span><span>Requested</span><span>Risk</span><span>Action</span></div>{pending.map((request) => <div className={`owner-row ${selected.includes(request.id) ? 'selected-row' : ''}`} key={request.id}><input type="checkbox" checked={selected.includes(request.id)} onChange={() => toggle(request.id)} aria-label={`Select ${request.datasetName}`} /><div className="owner-dataset"><div className="request-dataset-icon"><Database size={15} /></div><div><strong>{request.datasetName}</strong><span>{request.datasetId}</span></div></div><div className="requester"><div className="request-avatar">{request.consumer.split('.').map((part) => part[0]).join('').toUpperCase()}</div><span>{request.consumer}</span></div><div><strong>{request.requestedDays} days</strong><span>{formatDate(request.requestedAt)}</span></div><span className={`risk-pill ${request.id === 'req_1022' ? 'risk-high' : 'risk-low'}`}>{request.id === 'req_1022' ? 'Review' : 'Low risk'}</span><button className="row-action" onClick={() => { setSelected([request.id]); setBulkAction('approved'); setBulkOpen(true); }}>Decide <ChevronRight size={15} /></button></div>)}</div>{pending.length === 0 && <EmptyState title="Inbox cleared" description="New requests will appear here when a consumer asks for access." />}</section>{bulkOpen && <BulkDecisionDialog selectedCount={selected.length} action={bulkAction} duration={duration} reason={reason} onActionChange={setBulkAction} onDurationChange={setDuration} onReasonChange={setReason} onClose={() => setBulkOpen(false)} onSubmit={applyBulk} />}</div>;
+  return <div className="page-container"><PageHeader eyebrow="Owner inbox" title="Review access requests." description="Approve intentionally, keep durations tight, and leave a clear reason behind." action={<div className="inbox-metric"><span className="live-dot amber-dot" /><strong>{pending.length} pending</strong></div>} /><div className="owner-toolbar"><div className="search-field compact-search"><Search size={17} /><input value={query} onChange={(event: ChangeEvent<HTMLInputElement>) => setQuery(event.target.value)} placeholder="Search requests" /></div><button className="secondary-button small-button" aria-pressed={longDurationOnly} onClick={() => setLongDurationOnly((active) => !active)}><Filter size={16} /> Long duration <ChevronDown size={14} /></button>{selected.length > 0 && <button className="primary-button small-button" onClick={() => setBulkOpen(true)}>{selected.length} selected <ArrowUpRight size={15} /></button>}</div><section className="panel inbox-panel"><div className="table-header"><div><h2>Pending review</h2><p>Select up to 50 requests for a batch decision.</p></div><div className="table-legend"><span><span className="legend-dot amber-dot" /> Pending</span><span><span className="legend-dot red-dot" /> Long duration</span></div></div><div className="owner-table"><div className="owner-table-header"><span>Select</span><span>Dataset</span><span>Requester</span><span>Requested</span><span>Risk</span><span>Action</span></div>{visiblePending.map((request) => <div className={`owner-row ${selected.includes(request.id) ? 'selected-row' : ''}`} key={request.id}><input type="checkbox" checked={selected.includes(request.id)} onChange={() => toggle(request.id)} aria-label={`Select ${request.datasetName}`} /><div className="owner-dataset"><div className="request-dataset-icon"><Database size={15} /></div><div><strong>{request.datasetName}</strong><span>{request.datasetId}</span></div></div><div className="requester"><div className="request-avatar">{request.consumer.split('.').map((part) => part[0]).join('').toUpperCase()}</div><span>{request.consumer}</span></div><div><strong>{request.requestedDays} days</strong><span>{formatDate(request.requestedAt)}</span></div><span className={`risk-pill ${request.requestedDays > 14 ? 'risk-high' : 'risk-low'}`}>{request.requestedDays > 14 ? 'Review' : 'Low risk'}</span><button className="row-action" onClick={() => { setSelected([request.id]); setBulkAction('approved'); setBulkOpen(true); }}>Decide <ChevronRight size={15} /></button></div>)}</div>{pending.length === 0 ? <EmptyState title="Inbox cleared" description="New requests will appear here when a consumer asks for access." /> : visiblePending.length === 0 && <EmptyState title="No matching requests" description="Adjust the search or turn off the long-duration filter." />}</section>{bulkOpen && <BulkDecisionDialog selectedCount={selected.length} action={bulkAction} duration={duration} reason={reason} onActionChange={setBulkAction} onDurationChange={setDuration} onReasonChange={setReason} onClose={() => setBulkOpen(false)} onSubmit={applyBulk} />}</div>;
 }
 
 function BulkDecisionDialog({ selectedCount, action, duration, reason, onActionChange, onDurationChange, onReasonChange, onClose, onSubmit }: { selectedCount: number; action: 'approved' | 'denied'; duration: number; reason: string; onActionChange: (value: 'approved' | 'denied') => void; onDurationChange: (value: number) => void; onReasonChange: (value: string) => void; onClose: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
@@ -304,31 +404,150 @@ function RequestModal({ dataset, onClose, onSubmit }: { dataset: Dataset; onClos
   return <div className="modal-backdrop"><div className="request-dialog" role="dialog" aria-modal="true" aria-labelledby="request-title"><button className="modal-close" onClick={onClose} aria-label="Close request dialog"><X size={18} /></button><div className="dialog-topline"><span className={`layer-chip layer-${dataset.layer}`}>{dataset.layer}</span><span className={`sensitivity-chip sensitivity-${dataset.sensitivity}`}><span />{dataset.sensitivity}</span></div><h2 id="request-title">Request access to {dataset.name}</h2><p className="dialog-description">This request will be routed to <strong>{dataset.owner_team.join(' and ')}</strong>. Be specific so they can make a fast decision.</p><form onSubmit={submit}><label className="form-label">Purpose <span>Required</span><textarea autoFocus value={purpose} onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setPurpose(event.target.value)} placeholder="Tell the owner team what you need this data for..." rows={4} aria-describedby="purpose-hint" /></label><div className="form-help-row" id="purpose-hint"><span className={purpose.trim().length >= 20 ? 'valid-text' : ''}>{purpose.trim().length}/20 minimum characters</span>{submitted && purpose.trim().length < 20 && <span className="error-text">Add a little more context.</span>}</div><label className="form-label">Access duration <span>1–90 days</span><div className="input-with-suffix"><input type="number" min="1" max="90" value={duration} onChange={(event: ChangeEvent<HTMLInputElement>) => setDuration(Number(event.target.value))} /><span>days</span></div></label><div className="request-note"><ShieldCheck size={16} /><span>Access expires automatically. The owner may grant a shorter duration.</span></div><div className="dialog-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button type="submit" className="primary-button" disabled={!valid}>Submit request <ArrowUpRight size={16} /></button></div></form></div></div>;
 }
 
-function LineageView({ graph, graphError }: { graph: GraphData | null; graphError: boolean }) {
+function LineageView({ graph, graphError, role }: { graph: GraphData | null; graphError: boolean; role: UserRole }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Dataset | null>(null);
   const [graphReady, setGraphReady] = useState(false);
+  const [impact, setImpact] = useState<DatasetImpact | null>(null);
+  const [impactError, setImpactError] = useState<string | null>(null);
+  const [impactLoading, setImpactLoading] = useState(false);
+  const [impactExpanded, setImpactExpanded] = useState(false);
   const datasetMap = useMemo(() => new Map((graph?.nodes ?? []).map((dataset) => [dataset.id, dataset])), [graph]);
+  useEffect(() => {
+    setImpact(null);
+    setImpactError(null);
+    setImpactExpanded(false);
+  }, [selected?.id]);
   useEffect(() => {
     if (!graph || !containerRef.current) return undefined;
     const elements = [...graph.nodes.map((node) => ({ data: { id: node.id, label: node.name, layer: node.layer } })), ...graph.edges.map((edge, index) => ({ data: { id: `edge-${index}`, source: edge.source, target: edge.target } }))];
-    const cy = cytoscape({ container: containerRef.current, elements, style: [{ selector: 'node', style: { 'background-color': '#55c6b3', label: 'data(label)', color: '#d8e5e2', 'font-size': 7, 'text-wrap': 'ellipsis', 'text-max-width': 72, 'text-valign': 'bottom', 'text-margin-y': 6, 'border-width': 1, 'border-color': '#173d46', width: 10, height: 10 } }, { selector: 'edge', style: { width: 0.6, 'line-color': '#31505a', 'target-arrow-color': '#31505a', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier', opacity: 0.45 } }, { selector: '.faded', style: { opacity: 0.12 } }, { selector: '.focus-node', style: { 'background-color': '#e2bd76', width: 18, height: 18, 'border-width': 3, 'border-color': '#fff1c7', 'font-size': 9, 'font-weight': 700 } }, { selector: '.upstream', style: { 'background-color': '#81b7e6', opacity: 1, width: 13, height: 13 } }, { selector: '.downstream', style: { 'background-color': '#e2bd76', opacity: 1, width: 13, height: 13 } }], layout: { name: 'cose', animate: false, padding: 40, nodeRepulsion: 3500, idealEdgeLength: 90, edgeElasticity: 0.45, numIter: 500 } });
+    const cy = cytoscape({ container: containerRef.current, elements, style: [{ selector: 'node', style: { 'background-color': '#55c6b3', label: 'data(label)', color: '#d8e5e2', 'font-size': 7, 'text-wrap': 'ellipsis', 'text-max-width': '72px', 'text-valign': 'bottom', 'text-margin-y': 6, 'border-width': 1, 'border-color': '#173d46', width: 10, height: 10 } }, { selector: 'edge', style: { width: 0.6, 'line-color': '#31505a', 'target-arrow-color': '#31505a', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier', opacity: 0.45 } }, { selector: '.faded', style: { opacity: 0.12 } }, { selector: '.focus-node', style: { 'background-color': '#e2bd76', width: 18, height: 18, 'border-width': 3, 'border-color': '#fff1c7', 'font-size': 9, 'font-weight': 700 } }, { selector: '.upstream', style: { 'background-color': '#81b7e6', opacity: 1, width: 13, height: 13 } }, { selector: '.downstream', style: { 'background-color': '#e2bd76', opacity: 1, width: 13, height: 13 } }], layout: { name: 'cose', animate: false, padding: 40, nodeRepulsion: 3500, idealEdgeLength: 90, edgeElasticity: 0.45, numIter: 500 } });
     cy.on('tap', 'node', (event) => { const nodeId = event.target.id(); const node = datasetMap.get(nodeId); if (!node) return; setSelected(node); cy.elements().removeClass('faded focus-node upstream downstream'); cy.elements().addClass('faded'); event.target.removeClass('faded').addClass('focus-node'); event.target.predecessors().removeClass('faded').addClass('upstream'); event.target.successors().removeClass('faded').addClass('downstream'); });
     cyRef.current = cy;
     setGraphReady(true);
     return () => { cy.destroy(); cyRef.current = null; };
   }, [datasetMap, graph]);
   function focusSearch(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const match = graph?.nodes.find((node) => node.name.toLowerCase().includes(query.toLowerCase())); if (!match || !cyRef.current) return; const node = cyRef.current.getElementById(match.id); setSelected(match); cyRef.current.elements().removeClass('faded focus-node upstream downstream').addClass('faded'); node.removeClass('faded').addClass('focus-node'); node.predecessors().removeClass('faded').addClass('upstream'); node.successors().removeClass('faded').addClass('downstream'); cyRef.current.animate({ fit: { eles: node.closedNeighborhood(), padding: 100 }, duration: 550 }); }
-  return <div className="page-container lineage-page"><PageHeader eyebrow="Lineage explorer" title="Trace data with confidence." description="Pan, zoom, and select any node to see what depends on it." action={<div className="graph-health"><span className="live-dot" /> {graph ? `${graph.meta.total_nodes} nodes · ${graph.meta.total_edges} edges` : 'Preparing graph'}</div>} /><div className="lineage-layout"><section className="panel graph-panel"><div className="graph-toolbar"><form className="graph-search" onSubmit={focusSearch}><Search size={16} /><input value={query} onChange={(event: ChangeEvent<HTMLInputElement>) => setQuery(event.target.value)} placeholder="Search datasets and focus" /><kbd>↵</kbd></form><div className="graph-tools"><button aria-label="Zoom out" onClick={() => cyRef.current?.zoom({ level: Math.max(0.25, (cyRef.current?.zoom() ?? 1) - 0.15) })}>−</button><button aria-label="Reset zoom" onClick={() => cyRef.current?.fit(undefined, 45)}>Fit</button><button aria-label="Zoom in" onClick={() => cyRef.current?.zoom({ level: Math.min(3, (cyRef.current?.zoom() ?? 1) + 0.15) })}>+</button></div></div><div className="graph-canvas" ref={containerRef}>{graphError ? <ErrorState title="Lineage unavailable" description="The supplied graph could not be loaded." /> : !graphReady && <LoadingState label="Laying out 300 datasets" />}</div><div className="graph-legend"><span><i className="legend-source" /> Source</span><span><i className="legend-clean" /> Cleaned</span><span><i className="legend-mart" /> Mart</span><span><i className="legend-export" /> Export</span><span className="legend-help"><Sparkles size={13} /> Select a node to inspect dependencies</span></div></section><aside className="panel lineage-side-panel">{selected ? <><div className="lineage-side-top"><span className={`layer-chip layer-${selected.layer}`}>{selected.layer}</span><button className="icon-button subtle" aria-label="Clear selection" onClick={() => { setSelected(null); cyRef.current?.elements().removeClass('faded focus-node upstream downstream'); }}><X size={16} /></button></div><h2>{selected.name}</h2><p>{selected.description}</p><div className="detail-list"><div><span>Sensitivity</span><strong className={`sensitivity-text-${selected.sensitivity}`}>{selected.sensitivity}</strong></div><div><span>Owner team</span><strong>{selected.owner_team.join(' & ')}</strong></div><div><span>Rows</span><strong>{formatCount(selected.row_count_approx)}</strong></div><div><span>Last updated</span><strong>{formatDate(selected.last_updated)}</strong></div></div><div className="impact-callout"><div><ShieldCheck size={17} /><strong>Impact preview</strong></div><p>{Math.max(1, Math.floor((selected.id.charCodeAt(3) || 7) * 1.8))} downstream datasets and 2 active grants would be affected by revocation.</p><button className="text-button">View impact details <ArrowUpRight size={15} /></button></div><div className="lineage-relationships"><div><ArrowUpRight size={14} /><span>Upstream dependencies</span><strong>{cyRef.current?.getElementById(selected.id).predecessors('node').length ?? 0}</strong></div><div><ArrowDownRight size={14} /><span>Downstream dependents</span><strong>{cyRef.current?.getElementById(selected.id).successors('node').length ?? 0}</strong></div></div></> : <div className="lineage-empty"><div className="lineage-empty-icon"><GitBranch size={25} /></div><h2>Pick a dataset</h2><p>Select a node in the graph to inspect ownership, sensitivity, and downstream impact.</p><div className="lineage-tip"><Sparkles size={15} /><span>Tip: search above to focus the graph.</span></div></div>}</aside></div></div>;
+  async function loadImpact() {
+    if (!selected) return;
+    setImpactLoading(true);
+    setImpactError(null);
+    setImpactExpanded(true);
+    try {
+      const response = await fetch(`/api/datasets/${encodeURIComponent(selected.id)}/impact`, {
+        headers: { 'X-User': apiUserByRole[role] },
+      });
+      if (!response.ok) throw new Error(`Impact request failed (${response.status})`);
+      setImpact(await response.json() as DatasetImpact);
+    } catch (error) {
+      setImpactError(error instanceof Error ? error.message : 'Unable to load impact details.');
+    } finally {
+      setImpactLoading(false);
+    }
+  }
+  const downstreamCount = selected ? cyRef.current?.getElementById(selected.id).successors('node').length ?? 0 : 0;
+  return (
+    <div className="page-container lineage-page">
+      <PageHeader eyebrow="Lineage explorer" title="Trace data with confidence." description="Pan, zoom, and select any node to see what depends on it." action={<div className="graph-health"><span className="live-dot" /> {graph ? `${graph.meta.total_nodes} nodes · ${graph.meta.total_edges} edges` : 'Preparing graph'}</div>} />
+      <div className="lineage-layout">
+        <section className="panel graph-panel">
+          <div className="graph-toolbar">
+            <form className="graph-search" onSubmit={focusSearch}><Search size={16} /><input value={query} onChange={(event: ChangeEvent<HTMLInputElement>) => setQuery(event.target.value)} placeholder="Search datasets and focus" /><kbd>↵</kbd></form>
+            <div className="graph-tools">
+              <button aria-label="Zoom out" onClick={() => { const cy = cyRef.current; if (cy) cy.zoom(Math.max(0.25, cy.zoom() - 0.15)); }}>−</button>
+              <button aria-label="Reset zoom" onClick={() => cyRef.current?.fit(undefined, 45)}>Fit</button>
+              <button aria-label="Zoom in" onClick={() => { const cy = cyRef.current; if (cy) cy.zoom(Math.min(3, cy.zoom() + 0.15)); }}>+</button>
+            </div>
+          </div>
+          <div className="graph-canvas">
+            {graphError ? <ErrorState title="Lineage unavailable" description="The supplied graph could not be loaded." /> : !graphReady && <LoadingState label="Laying out 300 datasets" />}
+            <div className="cytoscape-mount" ref={containerRef} />
+          </div>
+          <div className="graph-legend"><span><i className="legend-source" /> Source</span><span><i className="legend-clean" /> Cleaned</span><span><i className="legend-mart" /> Mart</span><span><i className="legend-export" /> Export</span><span className="legend-help"><Sparkles size={13} /> Select a node to inspect dependencies</span></div>
+        </section>
+        <aside className="panel lineage-side-panel">
+          {selected ? <>
+            <div className="lineage-side-top">
+              <span className={`layer-chip layer-${selected.layer}`}>{selected.layer}</span>
+              <button className="icon-button subtle" aria-label="Clear selection" onClick={() => { setSelected(null); cyRef.current?.elements().removeClass('faded focus-node upstream downstream'); }}><X size={16} /></button>
+            </div>
+            <h2>{selected.name}</h2>
+            <p>{selected.description}</p>
+            <div className="detail-list">
+              <div><span>Sensitivity</span><strong className={`sensitivity-text-${selected.sensitivity}`}>{selected.sensitivity}</strong></div>
+              <div><span>Owner team</span><strong>{selected.owner_team.join(' & ')}</strong></div>
+              <div><span>Rows</span><strong>{formatCount(selected.row_count_approx)}</strong></div>
+              <div><span>Last updated</span><strong>{formatDate(selected.last_updated)}</strong></div>
+            </div>
+            <div className="impact-callout">
+              <div><ShieldCheck size={17} /><strong>Impact preview</strong></div>
+              <p>{downstreamCount} downstream datasets in lineage. Select details to check current active grants.</p>
+              <button className="text-button" onClick={() => void loadImpact()} disabled={impactLoading} aria-expanded={impactExpanded}>{impactLoading ? 'Loading impact...' : 'View impact details'} <ArrowUpRight size={15} /></button>
+              {impactError && <p role="alert" className="error-text">{impactError}</p>}
+              {impactExpanded && impact && <div className="impact-details">
+                <p>{impact.downstream_dataset_ids.length} downstream datasets; {impact.affected_active_requests.length} active grants affected.</p>
+                {impact.affected_active_requests.slice(0, 5).map((request) => <p key={request.id}>{request.name} · {request.consumer_id} · {request.granted_days} days</p>)}
+              </div>}
+            </div>
+            <div className="lineage-relationships">
+              <div><ArrowUpRight size={14} /><span>Upstream dependencies</span><strong>{cyRef.current?.getElementById(selected.id).predecessors('node').length ?? 0}</strong></div>
+              <div><ArrowDownRight size={14} /><span>Downstream dependents</span><strong>{downstreamCount}</strong></div>
+            </div>
+          </> : <div className="lineage-empty"><div className="lineage-empty-icon"><GitBranch size={25} /></div><h2>Pick a dataset</h2><p>Select a node in the graph to inspect ownership, sensitivity, and downstream impact.</p><div className="lineage-tip"><Sparkles size={15} /><span>Tip: search above to focus the graph.</span></div></div>}
+        </aside>
+      </div>
+    </div>
+  );
 }
 
 function AuditView({ events }: { events: AuditEvent[] }) {
   const [filter, setFilter] = useState('all');
   const filtered = filter === 'all' ? events : events.filter((event) => event.to === filter);
-  function exportCsv() { const header = 'timestamp,actor,action,dataset,from,to,reason'; const rows = events.map((event) => [event.timestamp, event.actor, event.action, event.dataset, event.from, event.to, event.reason].map((value) => `"${value.replaceAll('"', '""')}"`).join(',')); const url = URL.createObjectURL(new Blob([[header, ...rows].join('\n')], { type: 'text/csv' })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'imdx-audit-log.csv'; anchor.click(); URL.revokeObjectURL(url); }
-  return <div className="page-container"><PageHeader eyebrow="Audit timeline" title="Every decision, accounted for." description="A complete, append-only record of access changes across the workspace." action={<button className="secondary-button" onClick={exportCsv}><Download size={16} /> Export CSV</button>} /><div className="audit-summary"><div className="audit-summary-main"><div className="audit-summary-icon"><ShieldCheck size={20} /></div><div><strong>Audit coverage is healthy</strong><span>All access state changes are recorded with an actor, reason, and timestamp.</span></div></div><div className="audit-stat"><span>Events captured</span><strong>{events.length + 42}</strong></div><div className="audit-stat"><span>Retention</span><strong>365 days</strong></div></div><section className="panel audit-panel"><div className="audit-toolbar"><div><h2>Activity timeline</h2><p>Showing {filtered.length} of {events.length} recent events</p></div><div className="audit-filters"><label className="select-field"><Filter size={15} /><select value={filter} onChange={(event: ChangeEvent<HTMLSelectElement>) => setFilter(event.target.value)}><option value="all">All events</option><option value="approved">Approved</option><option value="denied">Denied</option><option value="revoked">Revoked</option><option value="pending">Requested</option></select><ChevronDown size={14} /></label></div></div><div className="timeline">{filtered.map((event) => <div className="timeline-event" key={event.id}><div className={`timeline-icon timeline-${event.to}`}>{event.to === 'approved' ? <Check size={15} /> : event.to === 'denied' ? <X size={15} /> : event.to === 'pending' ? <Plus size={15} /> : <Clock3 size={15} />}</div><div className="timeline-line" /><div className="timeline-content"><div className="timeline-top"><strong>{event.action}</strong><span>{formatDate(event.timestamp)} · {formatTime(event.timestamp)}</span></div><p><b>{event.actor}</b> changed <b>{event.dataset}</b> from <span className="state-text">{event.from}</span> to <span className={`state-text state-${event.to}`}>{event.to}</span>.</p><div className="timeline-reason"><span>Reason</span>{event.reason}</div></div></div>)}</div></section></div>;
+  function exportCsv() {
+    const header = 'timestamp,actor,action,dataset,from,to,reason';
+    const rows = events.map((event) => [event.timestamp, event.actor, event.action, event.dataset, event.from, event.to, event.reason]
+      .map((value) => `"${value.split('"').join('""')}"`).join(','));
+    const url = URL.createObjectURL(new Blob([[header, ...rows].join('\n')], { type: 'text/csv' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'imdx-audit-log.csv';
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+  return (
+    <div className="page-container">
+      <PageHeader eyebrow="Audit timeline" title="Every decision, accounted for." description="A complete, append-only record of access changes across the workspace." action={<button className="secondary-button" onClick={exportCsv}><Download size={16} /> Export CSV</button>} />
+      <div className="audit-summary">
+        <div className="audit-summary-main">
+          <div className="audit-summary-icon"><ShieldCheck size={20} /></div>
+          <div><strong>Audit coverage is healthy</strong><span>All access state changes are recorded with an actor, reason, and timestamp.</span></div>
+        </div>
+        <div className="audit-stat"><span>Events captured</span><strong>{events.length}</strong></div>
+        <div className="audit-stat"><span>Storage</span><strong>Append-only</strong></div>
+      </div>
+      <section className="panel audit-panel">
+        <div className="audit-toolbar">
+          <div><h2>Activity timeline</h2><p>Showing {filtered.length} of {events.length} recent events</p></div>
+          <div className="audit-filters">
+            <label className="select-field"><Filter size={15} /><select value={filter} onChange={(event: ChangeEvent<HTMLSelectElement>) => setFilter(event.target.value)}><option value="all">All events</option><option value="approved">Approved</option><option value="denied">Denied</option><option value="revoked">Revoked</option><option value="expired">Expired</option><option value="pending">Requested</option></select><ChevronDown size={14} /></label>
+          </div>
+        </div>
+        <div className="timeline">
+          {filtered.map((event) => <div className="timeline-event" key={event.id}>
+            <div className={`timeline-icon timeline-${event.to}`}>{event.to === 'approved' ? <Check size={15} /> : event.to === 'denied' ? <X size={15} /> : event.to === 'pending' ? <Plus size={15} /> : <Clock3 size={15} />}</div>
+            <div className="timeline-line" />
+            <div className="timeline-content">
+              <div className="timeline-top"><strong>{event.action}</strong><span>{formatDate(event.timestamp)} · {formatTime(event.timestamp)}</span></div>
+              <p><b>{event.actor}</b> changed <b>{event.dataset}</b> from <span className="state-text">{event.from}</span> to <span className={`state-text state-${event.to}`}>{event.to}</span>.</p>
+              <div className="timeline-reason"><span>Reason</span>{event.reason}</div>
+            </div>
+          </div>)}
+        </div>
+      </section>
+    </div>
+  );
 }
 
 function LoadingState({ label }: { label: string }) { return <div className="state-container"><div className="spinner" /><strong>{label}</strong><span>This is taking a moment.</span></div>; }
