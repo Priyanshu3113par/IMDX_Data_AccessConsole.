@@ -31,7 +31,7 @@ Status reflects repository inspection, not a fresh full runtime test. "Implement
 | Deep links for every view | Partial | Hash-based navigation and hashchange listener exist; verify direct load for each role/view route. |
 | Keyboard accessibility, modal focus management, aria-live | Partial | Dialog roles/labels and an `aria-live` status node are present. Focus trapping/restoration and complete keyboard audit are not demonstrated. |
 | Docker Compose and `make run` | Files present; local claim in repo docs | `docker-compose.yml` and `Makefile` exist. README/DEPLOYMENT claim local smoke verification; retain actual logs if available. |
-| Public deployment or public frontend URL/screen recording | Not completed | No public URL or recording is supplied; see `stand-ins-and-assumptions.md`. |
+| Public frontend URL | Deployed to Vercel Production (URL supplied by owner) | https://imdx-data-access-console.vercel.app. Frontend only; FastAPI and SQLite are not deployed. |
 | Automated E2E test for two-owner conflict | Test files present; run status must be verified | Node HTTP test and Playwright spec exist. A test file is not proof of a successful run; attach/retain actual output. |
 | Lighthouse mobile score | Report file present | `lighthouse-mobile.json` identifies local URL and Lighthouse 12.8.2. Reported performance score is 78 in `DEPLOYMENT.md`; local-only result, not a deployed URL score. |
 
@@ -60,4 +60,4 @@ The following qualifications supersede any broader status label above:
 | Auditor export | The frontend exports its local in-memory event list; the API has a separate `/audit/export` endpoint that the UI export action does not call. |
 | 1,000-node performance | No 1,000-node benchmark or measured render/layout timings are present. |
 | Mobile Lighthouse | Committed report is a local preview report (performance 78/100), not a deployed URL score. |
-| Playwright | The spec uses Playwright's API request fixture, not browser navigation or UI interaction. `test-results/.last-run.json` currently records a passed run. |
+| Playwright | The spec uses Playwright's API request fixture, not browser navigation or UI interaction. Generated run-output was removed from the tracked tree during cleanup; rerun the test and retain fresh output if required. |
