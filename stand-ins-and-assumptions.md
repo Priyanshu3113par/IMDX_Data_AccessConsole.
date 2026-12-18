@@ -36,3 +36,12 @@ This document distinguishes the implemented local demonstration from production-
 4. Add durable expiry scheduling and a reconnection snapshot/resync path.
 5. Make bulk decision results visible per request and avoid retaining local optimistic success after network failure.
 6. Run the 1,000-node benchmark and full accessibility/keyboard checks; record actual results.
+
+
+## Additional repository hygiene and review findings
+
+- The repository was **Private** when inspected, while the assignment asks for a public GitHub repository. Change visibility to Public before submitting the form.
+- The current Git tree includes generated artifacts: `data/imdx.sqlite3`, `.tmp/playwright.sqlite3`, `backend/__pycache__/app.cpython-314.pyc`, and `test-results/.last-run.json`. These should not be part of the final source submission. Add ignore rules and remove already tracked generated files from Git before the public push.
+- The existing `.gitignore` did not include Python bytecode, SQLite runtime database files, `.tmp/`, or `test-results/` at the time of inspection.
+- The impact endpoint currently makes a separate edge query for each node visited by its breadth-first traversal, rather than using a recursive CTE or batched edge fetch. This does not satisfy the assignment's no-N+1 condition.
+- The impact endpoint queries approved requests only for downstream dataset IDs and does not include active requests on the selected dataset itself.
