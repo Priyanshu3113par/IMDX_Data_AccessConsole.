@@ -1,5 +1,9 @@
 # IMDX Data Access Console
 
+**Public frontend demo:** https://imdx-data-access-console.vercel.app
+
+The Vercel deployment is frontend-only. The FastAPI backend is available for local execution with Docker Compose; the public Vercel site does not host the API or persistent backend database. API-dependent actions should therefore be treated as demo-only on the public site.
+
 A role-based data access workflow prototype with a React + TypeScript + Cytoscape frontend and a FastAPI + SQLite backend.
 
 ## Run locally
