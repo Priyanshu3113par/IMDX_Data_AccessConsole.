@@ -27,7 +27,7 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Local runtime databases and temporary test data
+# Generated runtime databases and test artifacts
 /data/*.sqlite3
 /.tmp/
 /test-results/
