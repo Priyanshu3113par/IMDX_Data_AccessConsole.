@@ -4,7 +4,7 @@ This document distinguishes the implemented local demonstration from production-
 
 | Area | Current implementation / stand-in | Limitation and impact |
 |---|---|---|
-| Public deployment | Local Docker Compose ports are documented (frontend 5173, API 8000). | Public deployment is not completed. No live URL or screen recording is included. |
+| Public deployment | Frontend deployed to Vercel Production at https://imdx-data-access-console.vercel.app; backend remains local. | Only the frontend is public. API-dependent actions and database persistence are not connected on the deployed site. |
 | Authentication | Seeded demo identities are selected through an `X-User` request header and a frontend role switcher. | This is not authentication. A caller can choose another seeded identity. Do not expose the API publicly as a secured service until a trusted auth mechanism (for example session/JWT from an identity provider) is implemented and validated. |
 | CORS | Backend currently configures wildcard origins. | Restrict allowed origins before public deployment; do not use this configuration for a production deployment with real credentials. |
 | Database | SQLite database and SQLite triggers are used. | This is an intentional lightweight local setup; it differs from PostgreSQL. SQLite triggers reject UPDATE/DELETE on audit rows, but production durability, migrations and multi-instance concurrency need separate review. |
@@ -41,7 +41,7 @@ This document distinguishes the implemented local demonstration from production-
 ## Additional repository hygiene and review findings
 
 - The repository was **Private** when inspected, while the assignment asks for a public GitHub repository. Change visibility to Public before submitting the form.
-- The current Git tree includes generated artifacts: `data/imdx.sqlite3`, `.tmp/playwright.sqlite3`, `backend/__pycache__/app.cpython-314.pyc`, and `test-results/.last-run.json`. These should not be part of the final source submission. Add ignore rules and remove already tracked generated files from Git before the public push.
-- The existing `.gitignore` did not include Python bytecode, SQLite runtime database files, `.tmp/`, or `test-results/` at the time of inspection.
+- Cleanup verification: a recursive scan of the current `main` Git tree found no tracked SQLite database files, Python bytecode, `.tmp/`, or `test-results/` artifacts. The current `.gitignore` excludes these paths going forward.
+- `.gitignore` now excludes Python bytecode, SQLite runtime database files under `data/`, `.tmp/`, and `test-results/`.
 - The impact endpoint currently makes a separate edge query for each node visited by its breadth-first traversal, rather than using a recursive CTE or batched edge fetch. This does not satisfy the assignment's no-N+1 condition.
 - The impact endpoint queries approved requests only for downstream dataset IDs and does not include active requests on the selected dataset itself.
