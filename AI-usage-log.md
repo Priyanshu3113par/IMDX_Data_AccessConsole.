@@ -29,3 +29,8 @@ This log records AI-assisted development work and the checks used to validate su
 ## AI-use boundaries
 
 AI was used as an assistance tool for drafting, debugging and reviewing implementation ideas. The submitted author remains responsible for understanding every line, validating behavior, and disclosing any untested parts. No AI-generated test result, performance measurement or deployment status should be represented as a result unless it was actually run and observed.
+
+
+## Main AI-assisted work areas
+
+The retained project prompt under `.bolt/prompt` records design guidance for a distinctive, fully featured React/Tailwind interface and a preference to avoid unnecessary UI packages. The development notes in the original `decisions.md` also record AI-assisted debugging of the SQL schema, checking seeded owner-team consistency against the supplied graph, and revising conflict handling from local-only behavior to backend API calls. In addition, AI assistance was used for implementation/review of the frontend/backend structure and preparation of submission documentation. This is a summary of the retained evidence, not a verbatim transcript of every prompt. Add specific dates/tool names or remove any category that does not reflect your actual work.
