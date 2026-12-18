@@ -33,7 +33,7 @@ Re-run this command from a clean clone before final submission and retain the te
 
 - Test files: `tests/two_owner_conflict.mjs` and `tests/two_owner_conflict.playwright.spec.ts`.
 - The Playwright spec issues concurrent API requests using Playwright's `request` fixture and asserts HTTP 200 and HTTP 409.
-- The generated `test-results/.last-run.json` artifact has been removed from the tracked repository during cleanup. The Playwright test source remains checked in; rerun it and retain the terminal/report output locally if fresh evidence is required.
+- The generated `test-results/.last-run.json` artifact is not in the tracked repository after cleanup. The Playwright test source remains checked in; rerun it and retain the terminal/report output locally if fresh evidence is required.
 - This is API-level Playwright coverage, not a browser-driven UI interaction test.
 - Re-run `npm run test:playwright` from a clean checkout and retain the report/output.
 
