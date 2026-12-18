@@ -40,7 +40,7 @@ This document distinguishes the implemented local demonstration from production-
 
 ## Additional repository hygiene and review findings
 
-- The repository was **Private** when inspected, while the assignment asks for a public GitHub repository. Change visibility to Public before submitting the form.
+- GitHub metadata now reports this repository as **Public**, matching the assignment's repository visibility requirement.
 - Cleanup verification: a recursive scan of the current `main` Git tree found no tracked SQLite database files, Python bytecode, `.tmp/`, or `test-results/` artifacts. The current `.gitignore` excludes these paths going forward.
 - `.gitignore` now excludes Python bytecode, SQLite runtime database files under `data/`, `.tmp/`, and `test-results/`.
 - The impact endpoint currently makes a separate edge query for each node visited by its breadth-first traversal, rather than using a recursive CTE or batched edge fetch. This does not satisfy the assignment's no-N+1 condition.
