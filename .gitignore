@@ -21,3 +21,13 @@ dist-ssr
 *.sln
 *.sw?
 .env
+
+# Python bytecode/cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local runtime databases and temporary test data
+/data/*.sqlite3
+/.tmp/
+/test-results/
